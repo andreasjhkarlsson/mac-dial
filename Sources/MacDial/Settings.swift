@@ -139,17 +139,36 @@ struct RotationBinding: Codable, Equatable {
     var reversed: Bool = false
     /// Multiplier for continuous actions (scroll distance, volume step size).
     var speed: Double = 1.0
+    /// Extra scroll acceleration, as a percentage of the existing acceleration curve.
+    var acceleration: Double = 0
     var clockwise: KeyShortcut?
     var counterClockwise: KeyShortcut?
 
     init(_ action: RotationAction = .none, steps: Int? = nil, reversed: Bool = false, speed: Double = 1.0,
+         acceleration: Double = 0,
          clockwise: KeyShortcut? = nil, counterClockwise: KeyShortcut? = nil) {
         self.action = action
         self.stepsPerAction = steps ?? action.defaultStepsPerAction
         self.reversed = reversed
         self.speed = speed
+        self.acceleration = acceleration
         self.clockwise = clockwise
         self.counterClockwise = counterClockwise
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case action, stepsPerAction, reversed, speed, acceleration, clockwise, counterClockwise
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        action = (try? c.decode(RotationAction.self, forKey: .action)) ?? .none
+        stepsPerAction = (try? c.decode(Int.self, forKey: .stepsPerAction)) ?? action.defaultStepsPerAction
+        reversed = (try? c.decode(Bool.self, forKey: .reversed)) ?? false
+        speed = (try? c.decode(Double.self, forKey: .speed)) ?? 1
+        acceleration = (try? c.decode(Double.self, forKey: .acceleration)) ?? 0
+        clockwise = try? c.decode(KeyShortcut.self, forKey: .clockwise)
+        counterClockwise = try? c.decode(KeyShortcut.self, forKey: .counterClockwise)
     }
 }
 

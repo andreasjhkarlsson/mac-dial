@@ -398,6 +398,17 @@ struct RotationEditor: View {
                         .frame(maxWidth: 260)
                     }
                 }
+                if binding.action == .scrollVertical || binding.action == .scrollHorizontal {
+                    LabeledContent("Acceleration") {
+                        Slider(value: $binding.acceleration, in: 0...100) {
+                            EmptyView()
+                        } minimumValueLabel: { Text("0%").font(.caption) }
+                          maximumValueLabel: { Text("100%") .font(.caption) }
+                        .frame(maxWidth: 260)
+                    }
+                    Text("Slow turns use the selected speed. Faster turns scroll more; this setting controls how quickly that increase grows.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             } else {
                 Stepper(value: $binding.stepsPerAction, in: 1...12) {
                     LabeledContent("Ticks per action", value: "\(binding.stepsPerAction)")

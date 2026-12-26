@@ -129,6 +129,8 @@ final class ActionEngine {
     var onRadialMenu: (() -> Void)?
 
     private var accumulator = 0
+    private var verticalScrollRemainder = 0.0
+    private var horizontalScrollRemainder = 0.0
     private var lastRotation = Date.distantPast
     private var lastBindingKey = ""
     private var appSwitchReleaseTimer: Timer?
@@ -167,15 +169,8 @@ final class ActionEngine {
     private func continuous(_ binding: RotationBinding, direction: Int, elapsed: TimeInterval) {
         switch binding.action {
         case .scrollVertical, .scrollHorizontal:
-            // Spinning faster scrolls further (up to ~4.75x).
-            let ms = min(elapsed * 1000, 150)
-            let acceleration = 1 + (150 - ms) / 40
-            let pixels = Int32((Double(direction) * 14 * binding.speed * acceleration).rounded())
-            if binding.action == .scrollVertical {
-                InputSynth.scroll(vertical: -pixels, horizontal: 0)
-            } else {
-                InputSynth.scroll(vertical: 0, horizontal: -pixels)
-            }
+            scroll(binding, direction: direction, elapsed: elapsed,
+                   vertical: binding.action == .scrollVertical)
         case .volume:
             // ⇧⌥ + volume key = quarter steps, for fine control.
             InputSynth.postAuxKey(direction > 0 ? .soundUp : .soundDown, modifiers: [.shift, .option],
@@ -185,6 +180,30 @@ final class ActionEngine {
                                   repeatCount: abs(direction) * max(1, Int(binding.speed.rounded())))
         default:
             break
+        }
+    }
+
+    /// Both scroll axes use fractional pixel accumulation so sub-pixel speeds
+    /// eventually produce precise one-pixel events instead of being rounded away.
+    private func scroll(_ binding: RotationBinding, direction: Int, elapsed: TimeInterval, vertical: Bool) {
+        // Intervals of 150 ms or more use only the configured base speed.
+        // Faster impulses raise the multiplier linearly; Acceleration controls
+        // the slope, from a flat line at 0% to 16x at 100% and zero interval.
+        let fastness = min(max(1 - elapsed / 0.15, 0), 1)
+        let accelerationSlope = (min(max(binding.acceleration, 0), 100) / 100) * 15
+        let speedMultiplier = 1 + accelerationSlope * fastness
+        let movement = Double(direction) * binding.speed * speedMultiplier
+
+        if vertical {
+            verticalScrollRemainder += movement
+            let pixels = Int32(verticalScrollRemainder.rounded(.towardZero))
+            verticalScrollRemainder -= Double(pixels)
+            if pixels != 0 { InputSynth.scroll(vertical: -pixels, horizontal: 0) }
+        } else {
+            horizontalScrollRemainder += movement
+            let pixels = Int32(horizontalScrollRemainder.rounded(.towardZero))
+            horizontalScrollRemainder -= Double(pixels)
+            if pixels != 0 { InputSynth.scroll(vertical: 0, horizontal: -pixels) }
         }
     }
 
