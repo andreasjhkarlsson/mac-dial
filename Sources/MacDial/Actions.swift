@@ -5,6 +5,23 @@ import CoreGraphics
 // MARK: - Low level event synthesis
 
 enum InputSynth {
+    private enum ScrollPhase: Int64 {
+        case began = 1
+        case changed = 2
+        case ended = 4
+    }
+
+    private static let scrollPhaseLock = NSLock()
+    private static var scrollPhaseActive = false
+    private static var scrollPhaseGeneration = 0
+    private static var scrollPhaseEndWorkItem: DispatchWorkItem?
+    private static var scrollFlushWorkItem: DispatchWorkItem?
+    private static var pendingVerticalScroll = Int64(0)
+    private static var pendingHorizontalScroll = Int64(0)
+    private static var nextScrollFlushUptime: UInt64 = 0
+    private static let scrollAggregationIntervalNanoseconds: UInt64 = 16_666_667
+    private static let scrollPhaseEndDelay: TimeInterval = 0.2
+
     // NX_KEYTYPE_* from IOKit/hidsystem/ev_keymap.h
     enum AuxKey: Int32 {
         case soundUp = 0, soundDown = 1, brightnessUp = 2, brightnessDown = 3, mute = 7
@@ -115,9 +132,70 @@ enum InputSynth {
     }
 
     static func scroll(vertical: Int32, horizontal: Int32) {
-        let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
-                            wheel1: vertical, wheel2: horizontal, wheel3: 0)
-        event?.post(tap: .cghidEventTap)
+        // Emit at most one event per 60 Hz window. Inputs inside the same
+        // window are summed into that event; slower input is posted at once.
+        scrollPhaseLock.lock()
+        scrollPhaseGeneration += 1
+        scrollPhaseEndWorkItem?.cancel()
+        scrollPhaseEndWorkItem = nil
+        pendingVerticalScroll += Int64(vertical)
+        pendingHorizontalScroll += Int64(horizontal)
+
+        let now = DispatchTime.now().uptimeNanoseconds
+        if scrollFlushWorkItem == nil && now >= nextScrollFlushUptime {
+            flushPendingScrollLocked()
+        } else if scrollFlushWorkItem == nil {
+            let delay = nextScrollFlushUptime > now ? nextScrollFlushUptime - now : 0
+            let workItem = DispatchWorkItem {
+                scrollPhaseLock.lock()
+                defer { scrollPhaseLock.unlock() }
+                scrollFlushWorkItem = nil
+                flushPendingScrollLocked()
+            }
+            scrollFlushWorkItem = workItem
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + .nanoseconds(Int(delay)),
+                execute: workItem)
+        }
+        scrollPhaseLock.unlock()
+    }
+
+    private static func flushPendingScrollLocked() {
+        guard pendingVerticalScroll != 0 || pendingHorizontalScroll != 0 else { return }
+
+        let vertical = pendingVerticalScroll
+        let horizontal = pendingHorizontalScroll
+        pendingVerticalScroll = 0
+        pendingHorizontalScroll = 0
+
+        let phase: ScrollPhase = scrollPhaseActive ? .changed : .began
+        scrollPhaseActive = true
+        postScrollEvent(vertical: vertical, horizontal: horizontal, phase: phase)
+        nextScrollFlushUptime = DispatchTime.now().uptimeNanoseconds + scrollAggregationIntervalNanoseconds
+
+        let generation = scrollPhaseGeneration
+        let endWorkItem = DispatchWorkItem {
+            scrollPhaseLock.lock()
+            defer { scrollPhaseLock.unlock() }
+            guard scrollPhaseActive, generation == scrollPhaseGeneration else { return }
+            scrollPhaseActive = false
+            postScrollEvent(vertical: 0, horizontal: 0, phase: .ended)
+            scrollPhaseEndWorkItem = nil
+        }
+        scrollPhaseEndWorkItem = endWorkItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + scrollPhaseEndDelay, execute: endWorkItem)
+    }
+
+    private static func postScrollEvent(vertical: Int64, horizontal: Int64, phase: ScrollPhase) {
+        guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                                  wheel1: 0, wheel2: 0, wheel3: 0) else { return }
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase.rawValue)
+        // IINA reads precise pixel deltas. Keep the raw wheel and fixed-point
+        // fields at zero and send pixel movement through the point fields.
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: vertical)
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: horizontal)
+        event.post(tap: .cghidEventTap)
     }
 }
 
@@ -183,27 +261,28 @@ final class ActionEngine {
         }
     }
 
-    /// Both scroll axes use fractional pixel accumulation so sub-pixel speeds
-    /// eventually produce precise one-pixel events instead of being rounded away.
+    /// Point deltas are integer-valued, so both axes accumulate sub-pixel
+    /// movement and send a point-only event when a full point is reached.
     private func scroll(_ binding: RotationBinding, direction: Int, elapsed: TimeInterval, vertical: Bool) {
         // Intervals of 150 ms or more use only the configured base speed.
-        // Faster impulses raise the multiplier linearly; Acceleration controls
-        // the slope, from a flat line at 0% to 16x at 100% and zero interval.
-        let fastness = min(max(1 - elapsed / 0.15, 0), 1)
-        let accelerationSlope = (min(max(binding.acceleration, 0), 100) / 100) * 15
-        let speedMultiplier = 1 + accelerationSlope * fastness
+        // The slider maps linearly to the maximum acceleration. The response
+        // to dial speed is cubic so slower turns stay closer to base speed.
+        let normalizedFastness = min(max(1 - elapsed / 0.15, 0), 1)
+        let accelerationSetting = min(max(binding.acceleration.rounded(), 0), 100)
+        let accelerationSlope = accelerationSetting == 0 ? 0 : accelerationSetting - 1
+        let speedMultiplier = 1 + accelerationSlope * normalizedFastness * normalizedFastness * normalizedFastness
         let movement = Double(direction) * binding.speed * speedMultiplier
 
         if vertical {
             verticalScrollRemainder += movement
-            let pixels = Int32(verticalScrollRemainder.rounded(.towardZero))
-            verticalScrollRemainder -= Double(pixels)
-            if pixels != 0 { InputSynth.scroll(vertical: -pixels, horizontal: 0) }
+            let points = Int32(verticalScrollRemainder.rounded(.towardZero))
+            verticalScrollRemainder -= Double(points)
+            if points != 0 { InputSynth.scroll(vertical: -points, horizontal: 0) }
         } else {
             horizontalScrollRemainder += movement
-            let pixels = Int32(horizontalScrollRemainder.rounded(.towardZero))
-            horizontalScrollRemainder -= Double(pixels)
-            if pixels != 0 { InputSynth.scroll(vertical: 0, horizontal: -pixels) }
+            let points = Int32(horizontalScrollRemainder.rounded(.towardZero))
+            horizontalScrollRemainder -= Double(points)
+            if points != 0 { InputSynth.scroll(vertical: 0, horizontal: -points) }
         }
     }
 

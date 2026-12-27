@@ -363,8 +363,91 @@ struct IconPicker: View {
     }
 }
 
+private struct ScrollValueSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let ticks: [Double]
+
+    private let thumbWidth: CGFloat = 20
+    private let thumbHeight: CGFloat = 16
+    private var thumbCenterInset: CGFloat { thumbWidth / 2 }
+    private let sliderHeight: CGFloat = 42
+
+    var body: some View {
+        GeometryReader { geometry in
+            let trackStart = thumbCenterInset
+            let trackWidth = max(0, geometry.size.width - thumbCenterInset * 2)
+            let fraction = min(max((value - range.lowerBound) / (range.upperBound - range.lowerBound), 0), 1)
+            let centerY: CGFloat = 16
+
+            ZStack(alignment: .topLeading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.12))
+                    .frame(width: trackWidth, height: 6)
+                    .position(x: trackStart + trackWidth / 2, y: centerY)
+
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(width: trackWidth * fraction, height: 6)
+                    .position(x: trackStart + trackWidth * fraction / 2, y: centerY)
+
+                ForEach(ticks, id: \.self) { tick in
+                    Rectangle()
+                        .fill(Color.secondary)
+                        .frame(width: 1, height: 6)
+                        .position(
+                            x: trackStart + trackWidth * ((tick - range.lowerBound) / (range.upperBound - range.lowerBound)),
+                            y: sliderHeight - 3)
+                }
+
+                Capsule()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
+                    .frame(width: thumbWidth, height: thumbHeight)
+                    .position(x: trackStart + trackWidth * fraction, y: centerY)
+            }
+            .frame(width: geometry.size.width, height: sliderHeight)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { event in
+                        let fraction = min(max((event.location.x - trackStart) / max(trackWidth, 1), 0), 1)
+                        value = range.lowerBound + (range.upperBound - range.lowerBound) * fraction
+                    })
+        }
+        .frame(height: sliderHeight)
+    }
+}
+
 struct RotationEditor: View {
     @Binding var binding: RotationBinding
+    @State private var isHoveringAcceleration = false
+    @State private var isHoveringSpeed = false
+
+    private var accelerationSlider: Binding<Double> {
+        Binding(
+            get: { binding.acceleration.rounded() },
+            set: { binding.acceleration = $0.rounded() })
+    }
+
+    private var scrollSpeedSlider: Binding<Double> {
+        Binding(
+            get: { binding.speed },
+            set: { value in
+                let clamped = min(max(value, 0.25), 8)
+                binding.speed = clamped <= 0.25 ? 0.25 : max(0.3, (clamped * 10).rounded() / 10)
+            })
+    }
+
+    private var speedHoverValue: String {
+        binding.speed <= 0.25
+            ? "0.25×"
+            : binding.speed.formatted(.number.precision(.fractionLength(1))) + "×"
+    }
+
+    private var maximumScrollMultiplier: Double {
+        binding.acceleration == 0 ? 1 : binding.acceleration
+    }
 
     var body: some View {
         Picker("Action", selection: Binding(
@@ -392,21 +475,53 @@ struct RotationEditor: View {
                     }
                 } else {
                     LabeledContent("Speed") {
-                        Slider(value: $binding.speed, in: 0.25...4) {
-                            EmptyView()
-                        } minimumValueLabel: { Text("Slow").font(.caption) } maximumValueLabel: { Text("Fast").font(.caption) }
+                        HStack(spacing: 6) {
+                            Text("0.25×").font(.caption)
+                            ScrollValueSlider(value: scrollSpeedSlider, range: 0.25...8, ticks: [1, 2, 4])
+                                .onHover { isHoveringSpeed = $0 }
+                                .overlay(alignment: .top) {
+                                    if isHoveringSpeed {
+                                        Text(speedHoverValue)
+                                            .font(.caption)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(.regularMaterial, in: Capsule())
+                                            .offset(y: -22)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                            Text("8×").font(.caption)
+                        }
                         .frame(maxWidth: 260)
                     }
                 }
                 if binding.action == .scrollVertical || binding.action == .scrollHorizontal {
                     LabeledContent("Acceleration") {
-                        Slider(value: $binding.acceleration, in: 0...100) {
-                            EmptyView()
-                        } minimumValueLabel: { Text("0%").font(.caption) }
-                          maximumValueLabel: { Text("100%") .font(.caption) }
+                        HStack(spacing: 6) {
+                            Text("0×").font(.caption)
+                            ScrollValueSlider(
+                                value: accelerationSlider,
+                                range: 0...100,
+                                ticks: stride(from: 0.0, through: 100.0, by: 10.0).map { $0 })
+                                .onHover { isHoveringAcceleration = $0 }
+                                .overlay(alignment: .top) {
+                                    if isHoveringAcceleration {
+                                        Text(binding.acceleration == 0
+                                             ? "Aus"
+                                             : "\(Int(maximumScrollMultiplier.rounded()))×")
+                                            .font(.caption)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(.regularMaterial, in: Capsule())
+                                            .offset(y: -22)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                            Text("100×").font(.caption)
+                        }
                         .frame(maxWidth: 260)
                     }
-                    Text("Slow turns use the selected speed. Faster turns scroll more; this setting controls how quickly that increase grows.")
+                    Text("Slow turns use the selected speed. Faster turns scroll more; at 100× acceleration, fast turns can reach 100 times that speed.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             } else {

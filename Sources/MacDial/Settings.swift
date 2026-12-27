@@ -139,10 +139,26 @@ struct RotationBinding: Codable, Equatable {
     var reversed: Bool = false
     /// Multiplier for continuous actions (scroll distance, volume step size).
     var speed: Double = 1.0
-    /// Extra scroll acceleration, as a percentage of the existing acceleration curve.
+    /// Maximum scroll acceleration: 0 disables it; 100 allows up to 100x base speed.
     var acceleration: Double = 0
     var clockwise: KeyShortcut?
     var counterClockwise: KeyShortcut?
+
+    private static func speedRange(for action: RotationAction) -> ClosedRange<Double> {
+        switch action {
+        case .scrollVertical, .scrollHorizontal: return 0.25...8
+        case .volume, .brightness: return 1...4
+        default: return 0.25...4
+        }
+    }
+
+    private static func normalizedSpeed(_ speed: Double, for action: RotationAction) -> Double {
+        let range = speedRange(for: action)
+        let clamped = min(max(speed, range.lowerBound), range.upperBound)
+        guard action == .scrollVertical || action == .scrollHorizontal else { return clamped }
+        if clamped <= 0.25 { return 0.25 }
+        return (clamped * 10).rounded() / 10
+    }
 
     init(_ action: RotationAction = .none, steps: Int? = nil, reversed: Bool = false, speed: Double = 1.0,
          acceleration: Double = 0,
@@ -150,8 +166,8 @@ struct RotationBinding: Codable, Equatable {
         self.action = action
         self.stepsPerAction = steps ?? action.defaultStepsPerAction
         self.reversed = reversed
-        self.speed = speed
-        self.acceleration = acceleration
+        self.speed = Self.normalizedSpeed(speed, for: action)
+        self.acceleration = min(max(acceleration, 0), 100).rounded()
         self.clockwise = clockwise
         self.counterClockwise = counterClockwise
     }
@@ -165,8 +181,8 @@ struct RotationBinding: Codable, Equatable {
         action = (try? c.decode(RotationAction.self, forKey: .action)) ?? .none
         stepsPerAction = (try? c.decode(Int.self, forKey: .stepsPerAction)) ?? action.defaultStepsPerAction
         reversed = (try? c.decode(Bool.self, forKey: .reversed)) ?? false
-        speed = (try? c.decode(Double.self, forKey: .speed)) ?? 1
-        acceleration = (try? c.decode(Double.self, forKey: .acceleration)) ?? 0
+        speed = Self.normalizedSpeed((try? c.decode(Double.self, forKey: .speed)) ?? 1, for: action)
+        acceleration = min(max((try? c.decode(Double.self, forKey: .acceleration)) ?? 0, 0), 100).rounded()
         clockwise = try? c.decode(KeyShortcut.self, forKey: .clockwise)
         counterClockwise = try? c.decode(KeyShortcut.self, forKey: .counterClockwise)
     }
